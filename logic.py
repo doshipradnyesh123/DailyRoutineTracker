@@ -33,7 +33,7 @@ ACTIVITIES = [
     ("play", "home", "⚽", "I played outdoor games", 1),
     ("tidy", "home", "🧸", "I tidied up my toys & room", 1),
     ("homework", "home", "📚", "I did my homework on time", 1),
-    ("read", "night", "📖", "I read a story book", 1),
+    ("read", "night", "📖", "I read a book", 1),
     ("help", "night", "🤝", "I helped my family at home", 1),
     ("dinner", "night", "🍽️", "I ate my dinner", 1),
     ("hobby", "night", "🎨", "I did my hobby class", 1),
