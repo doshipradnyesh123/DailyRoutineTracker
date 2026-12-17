@@ -1,17 +1,17 @@
 """Kids Daily Routine - Streamlit app (animated, with XP, levels, streaks, badges & rewards).
-Submit -> saved to history, PDF made, emailed to parent, and available to download."""
+Submit -> saved to Supabase (or local SQLite), PDF made, emailed to parent, and available to download."""
 import smtplib
 from datetime import date, timedelta
 from email.message import EmailMessage
-from scratch import scratch_card
 
 import pandas as pd
 import streamlit as st
-
+import charts
 import logic as L
 from report import build_pdf
+from scratch import scratch_card
 
-st.set_page_config(page_title="My Daily Routine", page_icon="⭐", layout="wide")
+st.set_page_config(page_title="My Daily Routine", page_icon="⭐", layout="centered")
 
 # ---------------------------------------------------------------- styling & animation
 FLOATERS = "".join(
@@ -137,8 +137,7 @@ def bar_html(pct):
 ss = st.session_state
 ss.setdefault("ver", 0)
 
-# second tab : tab_prog
-tab_today, tab_stick, tab_reward = st.tabs(["📝 Today", "🏅 Sticker Book", "🎁 Rewards"])
+tab_today, tab_prog, tab_stick, tab_reward = st.tabs(["📝 Today", "📈 My Progress", "🏅 Sticker Book", "🎁 Rewards"])
 
 # ================================================================= TODAY
 with tab_today:
@@ -151,11 +150,21 @@ with tab_today:
         day = a3.date_input("Date", value=date.today(), max_value=date.today())
         parent_email = a4.text_input("Parent’s email", value=secret("app", "default_to"),
                                      placeholder="mom or dad’s email")
+        family = st.text_input("Family code (Share With You)", type="password", placeholder="Your family’s secret word",
+                               help="Ask your parent. Your name and family code must match the ones they registered.")
+        who = L.verify(name, family)
+        if not L.registered_children():
+            st.warning("No children are registered yet. A parent must add them in secrets.toml (see README).")
+        elif name.strip() and family.strip():
+            if who:
+                st.success(f"✅ Welcome, {who[0]}!")
+            else:
+                st.error("❌ Name and family code do not match. Please check with your parent.")
         if st.button("🔄 Start a fresh page"):
             ss["ver"] += 1
             ss.pop("result", None)
             st.rerun()
-    child = name.strip().lower()
+    child = who[1] if who else ""
     hero = st.empty()
     mood = st.radio("How do I feel today?", L.MOODS, horizontal=True,
                     format_func=lambda m: f"{L.MOOD_EMOJI[m]} {m}", key=f"mood{ss['ver']}")
@@ -196,9 +205,10 @@ with tab_today:
         f'{bar_html(live["pct"])}<div class="chips"><span>✅ {live["n_done"]}/{live["total"]} done</span>'
         f'<span>⚡ {live["xp"]} XP today</span></div></div></div>', unsafe_allow_html=True)
 
-    if st.button("🚀 Submit my report", type="primary", use_container_width=True):
-        if not name.strip():
-            st.error("Please write your name in the “About me” box first.")
+    if st.button("🚀 Submit my report", type="primary", width="stretch"):
+        if not who:
+            st.error("🔒 Name and family code do not match, so the report was NOT submitted. "
+                     "Please check the “About me” box.")
         elif not parent_email.strip():
             st.error("Please add the parent’s email in the “About me” box.")
         else:
@@ -210,18 +220,23 @@ with tab_today:
             badges = L.day_badges(live["done"], live["pct"])
             badges += [b[0] for b in L.STREAK_BADGES if streak >= b[4] and live["pct"] >= 0.8]
             extras = dict(learned=learned, kind=kind, thanks=thanks, screen=screen, sleep=sleep, note=note)
-            L.save_report(child, iso, counts, mood, live["xp"], live["pct"], badges, extras)
+            db_msg = None
+            try:
+                L.save_report(child, iso, counts, mood, live["xp"], live["pct"], badges, extras)
+            except Exception as e:  # still give the PDF/email even if the database is down
+                db_msg = f"Could not save progress to the database: {e}"
             after = before + live["xp"]
             lvl_before, lvl_after = L.level_for(before), L.level_for(after)
             stats = dict(xp=live["xp"], pct=live["pct"], n_done=live["n_done"], total=live["total"],
                          level=lvl_after, streak=streak, badges=badges, total_xp=after)
+            child_name = who[0]
             date_str = day.strftime("%d %b %Y")
-            pdf = build_pdf(name.strip(), date_str, age_class, mood, counts, extras, stats)
-            fname = f"routine_{name.strip().replace(' ', '_')}_{iso}.pdf"
-            res = dict(pdf=pdf, fname=fname, stats=stats, leveled=lvl_after[0] > lvl_before[0], email=None)
+            pdf = build_pdf(child_name, date_str, age_class, mood, counts, extras, stats)
+            fname = f"routine_{child_name.replace(' ', '_')}_{iso}.pdf"
+            res = dict(pdf=pdf, fname=fname, stats=stats, leveled=lvl_after[0] > lvl_before[0], email=None, db=db_msg)
             try:
-                send_email(parent_email.strip(), f"Daily Routine Report - {name.strip()} - {date_str}",
-                           f"Hello,\n\n{name.strip()} finished {live['n_done']} of {live['total']} activities on "
+                send_email(parent_email.strip(), f"Daily Routine Report - {child_name} - {date_str}",
+                           f"Hello,\n\n{child_name} finished {live['n_done']} of {live['total']} activities on "
                            f"{date_str} and earned {live['xp']} XP (streak: {streak} day(s)).\n"
                            "The full report is attached.\n\n- My Daily Routine Adventure", pdf, fname)
                 res["email"] = ("ok", f"Report emailed to {parent_email.strip()} 📧")
@@ -242,56 +257,114 @@ with tab_today:
         if res["leveled"]:
             st.success(f"🆙 LEVEL UP! You are now a {lemo} {lname}!")
         if s["badges"]:
-            chips = "".join(f"<span>{L.BADGE_INFO[b][0]} {L.BADGE_INFO[b][1]}</span>" for b in s["badges"])
-            st.markdown(f'<b>New stickers today:</b><div class="chips">{chips}</div>', unsafe_allow_html=True)
+            st.markdown(f'<div class="big">🎁 You won {len(s["badges"])} scratch card(s)!</div>'
+                        '<div class="tag">Open the 🏅 Sticker Book tab and scratch to see your sticker!</div>',
+                        unsafe_allow_html=True)
+        if res["db"]:
+            st.error(res["db"])
         kind_, text = res["email"]
         (st.info if kind_ == "ok" else st.warning)(text)
         st.download_button("⬇️ Download my PDF report", res["pdf"], file_name=res["fname"],
-                           mime="application/pdf", use_container_width=True)
+                           mime="application/pdf", width="stretch")
 
 # ================================================================= PROGRESS
-# with tab_prog:
-#     if not child:
-#         st.info("Write your name in the “About me” box on the Today tab to see your progress.")
-#     else:
-#         hist = L.history(child)
-#         if not hist:
-#             st.info("No reports yet. Submit your first report on the Today tab! 🌱")
-#         else:
-#             total = sum(r["xp"] for r in hist)
-#             idx, (_, lname, lemo), nxt = L.level_for(total)
-#             hmap = {r["day"]: r["pct"] for r in hist}
-#             start = date.today() if hmap.get(date.today().isoformat(), 0) >= .8 else date.today() - timedelta(days=1)
-#             streak = L.streak_from(hmap, start)
-#             m = st.columns(4)
-#             m[0].metric("Level", f"{lemo} {lname}")
-#             m[1].metric("Total XP", total)
-#             m[2].metric("🔥 Streak", f"{streak} day(s)")
-#             m[3].metric("Days logged", len(hist))
-#             if nxt:
-#                 st.markdown(f"**{nxt - total} XP to the next level**" + bar_html(total / nxt), unsafe_allow_html=True)
-#             last = hist[-7:]
-#             df = pd.DataFrame({"Day": [r["day"][5:] for r in last], "XP": [r["xp"] for r in last],
-#                                "Completed %": [round(r["pct"] * 100) for r in last]}).set_index("Day")
-#             st.subheader("This week’s XP")
-#             st.bar_chart(df["XP"])
-#             st.subheader("Completion %")
-#             st.line_chart(df["Completed %"])
-#             st.subheader("Feelings, screen time & sleep")
-#             st.write(" ".join(f"{r['day'][5:]} {L.MOOD_EMOJI.get(r['mood'], '')}" for r in last))
-#             a, b = st.columns(2)
-#             a.metric("Avg screen time", f"{sum(r['extras'].get('screen', 0) for r in last) / len(last):.1f} h")
-#             b.metric("Avg sleep", f"{sum(r['extras'].get('sleep', 0) for r in last) / len(last):.1f} h")
-#             with st.expander("💡 What I learned & kind things"):
-#                 for r in reversed(last):
-#                     e = r["extras"]
-#                     if e.get("learned") or e.get("kind"):
-#                         st.write(f"**{r['day']}** – 📚 {e.get('learned') or '-'} | 💛 {e.get('kind') or '-'}")
+with tab_prog:
+    st.markdown('<div class="secbar" style="background:linear-gradient(90deg,#54a0ff,#8e7cf3)">'
+                '🔎 Find my history</div>', unsafe_allow_html=True)
+    with st.form("find_history"):
+        q1, q2 = st.columns(2)
+        q_name = q1.text_input("Child’s name", value=name)
+        q_code = q2.text_input("Family code", type="password", value=family)
+        t = date.today()
+        q_range = st.date_input("Date range (from – to)", value=(t - timedelta(days=29), t), max_value=t)
+        go = st.form_submit_button("🔍 Search", width="stretch")
+    if go:
+        ss["find"] = dict(name=q_name, code=q_code, range=q_range)
+    f = ss.get("find")
+    if f:
+        who_q = L.verify(f["name"], f["code"])
+        if not who_q:
+            st.error("❌ Name and family code do not match. Please check and try again.")
+        else:
+            disp, key = who_q
+            rng = f["range"]
+            rng = list(rng) if isinstance(rng, (tuple, list)) else [rng]
+            start, end = rng[0], rng[-1]
+            all_hist = L.history(key)
+            hist = [r for r in all_hist if start.isoformat() <= r["day"] <= end.isoformat()]
+
+            total = sum(r["xp"] for r in all_hist)
+            _, (_, lname, lemo), nxt = L.level_for(total)
+            hmap = {r["day"]: r["pct"] for r in all_hist}
+            s0 = date.today() if hmap.get(date.today().isoformat(), 0) >= .8 else date.today() - timedelta(days=1)
+            m = st.columns(3)
+            m[0].metric("Level", f"{lemo} {lname}")
+            m[1].metric("Total XP (all time)", total)
+            m[2].metric("🔥 Streak", f"{L.streak_from(hmap, s0)} day(s)")
+            if nxt:
+                st.markdown(f"**{nxt - total} XP to the next level**" + bar_html(total / nxt), unsafe_allow_html=True)
+
+            st.subheader(f"📅 {disp}: {start.strftime('%d %b %Y')} – {end.strftime('%d %b %Y')}")
+            if not hist:
+                st.info("No reports found in this date range.")
+            else:
+                n = len(hist)
+                labels = [date.fromisoformat(r["day"]).strftime("%d %b") for r in hist]
+                num = lambda r, k: float(r["extras"].get(k) or 0)
+                tot_xp = sum(r["xp"] for r in hist)
+                avg_pct = round(sum(r["pct"] for r in hist) / n * 100)
+                charts.render("kpi", "", dict(items=[
+                    dict(icon="📅", label="Days reported", value=n, c0="#54a0ff", c1="#8e7cf3"),
+                    dict(icon="⚡", label="XP earned", value=tot_xp, c0="#ff9f43", c1="#ff5fa2"),
+                    dict(icon="🎯", label="Avg completed", value=avg_pct, suffix="%", c0="#1dd1a1", c1="#10ac84"),
+                    dict(icon="🏆", label="Perfect days", value=sum(1 for r in hist if r["pct"] >= 1), c0="#feca57", c1="#ff9f43"),
+                    dict(icon="📱", label="Avg screen (h)", value=round(sum(num(r, "screen") for r in hist) / n, 1), dec=1, c0="#ff6b6b", c1="#ee5a24"),
+                    dict(icon="😴", label="Avg sleep (h)", value=round(sum(num(r, "sleep") for r in hist) / n, 1), dec=1, c0="#a29bfe", c1="#6c5ce7"),
+                ]), height=260)
+
+                df = pd.DataFrame({
+                    "Date": [r["day"] for r in hist],
+                    "Mood": [L.MOOD_EMOJI.get(r["mood"], "") + " " + (r["mood"] or "") for r in hist],
+                    "Completed %": [round(r["pct"] * 100) for r in hist],
+                    "XP": [r["xp"] for r in hist],
+                    "Screen (h)": [r["extras"].get("screen", "") for r in hist],
+                    "Sleep (h)": [r["extras"].get("sleep", "") for r in hist],
+                    "Learned": [r["extras"].get("learned", "") for r in hist],
+                    "Kind thing": [r["extras"].get("kind", "") for r in hist],
+                    "Thankful for": [r["extras"].get("thanks", "") for r in hist],
+                })
+
+                # --- animated charts ---
+                charts.render("xp", "⚡ XP & completion (⭐ = perfect day)",
+                              dict(labels=labels, xp=[r["xp"] for r in hist],
+                                   pct=[round(r["pct"] * 100) for r in hist]), height=400)
+                sec_vals = []
+                for sid, _, _, _ in L.SECTIONS:
+                    ids = [a for a in L.ACTIVITIES if a[1] == sid]
+                    day_fracs = [sum(1 for a in ids if r["counts"].get(a[0], 0) >= a[4]) / len(ids) for r in hist]
+                    sec_vals.append(round(sum(day_fracs) / n * 100))
+                mood_n = {}
+                for r in hist:
+                    mood_n[r["mood"]] = mood_n.get(r["mood"], 0) + 1
+                mood_col = {"Happy": "#feca57", "Excited": "#ff6b81", "Okay": "#54a0ff", "Sad": "#a4b0be", "Sleepy": "#a29bfe"}
+                g1, g2 = st.columns(2)
+                with g1:
+                    charts.render("radar", "🎯 My strong areas",
+                                  dict(labels=["Morning", "School", "After school", "Bedtime"], values=sec_vals), height=380)
+                with g2:
+                    charts.render("mood", "😊 How I felt",
+                                  dict(labels=[f"{L.MOOD_EMOJI.get(m, '')} {m}" for m in mood_n], values=list(mood_n.values()),
+                                       colors=[mood_col.get(m, "#dfe6e9") for m in mood_n], total=n), height=380)
+                charts.render("sleep", "🌙 Sleep vs 📱 screen time",
+                              dict(labels=labels, sleep=[num(r, "sleep") for r in hist],
+                                   screen=[num(r, "screen") for r in hist]), height=380)
+    else:
+        st.caption("Enter the child’s name, the family code and a date range, then press Search.")
 
 # ================================================================= STICKERS
 with tab_stick:
     if not child:
-        st.info("Write your name in the “About me” box on the Today tab to open your sticker book.")
+        st.info("Enter your name and family code in the “About me” box on the Today tab (they must match).")
     else:
         earned = {}
         for r in L.history(child):
@@ -310,7 +383,7 @@ with tab_stick:
                 em, nm, how = L.BADGE_INFO[bid]
                 with cols[i % 3]:
                     scratch_card(em, nm, how)
-                    if st.button("📖 Put in my book", key=f"keep_{bid}", use_container_width=True):
+                    if st.button("📖 Put in my book", key=f"keep_{bid}", width="stretch"):
                         L.set_opened(child, bid, earned[bid])
                         st.rerun()
                 if i % 3 == 2:
@@ -336,7 +409,7 @@ with tab_stick:
 # ================================================================= REWARDS
 with tab_reward:
     if not child:
-        st.info("Write your name in the “About me” box on the Today tab to see rewards.")
+        st.info("Enter your name and family code in the “About me” box on the Today tab (they must match).")
     else:
         total = L.total_xp(child)
         goal = L.get_reward(child)
@@ -355,3 +428,10 @@ with tab_reward:
             if st.button("Save reward & restart the XP count") and r_text.strip():
                 L.set_reward(child, r_text.strip(), int(r_target), total)
                 st.rerun()
+
+# ---------------------------------------------------------------- footer
+st.divider()
+if ss.get("db_error"):
+    st.warning(f"Database problem: {ss.pop('db_error')}")
+st.caption("☁️ Progress is saved." if L.backend_name() == "supabase"
+           else "💾 Progress is not saved so try later to submit or download your PDF report.")
