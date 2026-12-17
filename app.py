@@ -3,6 +3,7 @@ Submit -> saved to history, PDF made, emailed to parent, and available to downlo
 import smtplib
 from datetime import date, timedelta
 from email.message import EmailMessage
+from scratch import scratch_card
 
 import pandas as pd
 import streamlit as st
@@ -10,7 +11,7 @@ import streamlit as st
 import logic as L
 from report import build_pdf
 
-st.set_page_config(page_title="My Daily Routine", page_icon="⭐", layout="centered")
+st.set_page_config(page_title="My Daily Routine", page_icon="⭐", layout="wide")
 
 # ---------------------------------------------------------------- styling & animation
 FLOATERS = "".join(
@@ -294,17 +295,41 @@ with tab_stick:
     else:
         earned = {}
         for r in L.history(child):
-            for b in r["badges"]:
-                earned[b] = earned.get(b, 0) + 1
-        st.caption("Earn stickers by finishing activities. Collect them all! 🏅")
+            for bd in r["badges"]:
+                earned[bd] = earned.get(bd, 0) + 1
+        opened = L.get_opened(child)
+        waiting = [bd for bd in earned if earned[bd] > opened.get(bd, 0)]
         allb = [(b[0], b[1], b[2], b[3]) for b in L.BADGES] + [(b[0], b[1], b[2], b[3]) for b in L.STREAK_BADGES]
+
+        if waiting:
+            st.markdown(f'<div class="big">🎁 {len(waiting)} scratch card(s) waiting for you!</div>', unsafe_allow_html=True)
+            st.caption("Scratch the silver with your finger or mouse to find your sticker. "
+                       "Then press “Put in my book”.")
+            cols = st.columns(3)
+            for i, bid in enumerate(waiting):
+                em, nm, how = L.BADGE_INFO[bid]
+                with cols[i % 3]:
+                    scratch_card(em, nm, how)
+                    if st.button("📖 Put in my book", key=f"keep_{bid}", use_container_width=True):
+                        L.set_opened(child, bid, earned[bid])
+                        st.rerun()
+                if i % 3 == 2:
+                    cols = st.columns(3)
+            st.divider()
+        else:
+            st.caption("Finish activities to win scratch cards. Collect all the stickers! 🏅")
+
+        st.subheader("📖 My Sticker Book")
         cols = st.columns(3)
         for i, (bid, em, nm, how) in enumerate(allb):
             n = earned.get(bid, 0)
-            cols[i % 3].markdown(
-                f'<div class="sticker {"" if n else "locked"}"><span class="em">{em}</span><br><b>{nm}</b>'
-                f'<small>{how}</small><small>{"×" + str(n) if n else "🔒 not yet"}</small></div>',
-                unsafe_allow_html=True)
+            if n and bid in waiting and opened.get(bid, 0) == 0:
+                card = (f'<div class="sticker locked"><span class="em">🎁</span><br><b>Mystery sticker</b>'
+                        f'<small>Scratch your card above!</small></div>')
+            else:
+                card = (f'<div class="sticker {"" if n else "locked"}"><span class="em">{em}</span><br><b>{nm}</b>'
+                        f'<small>{how}</small><small>{"×" + str(n) if n else "🔒 not yet"}</small></div>')
+            cols[i % 3].markdown(card, unsafe_allow_html=True)
             if i % 3 == 2:
                 cols = st.columns(3)
 
