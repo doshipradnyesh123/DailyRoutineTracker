@@ -54,7 +54,7 @@ BADGES = [  # id, emoji, name, how to earn, test(done_ids, pct)
     ("water_hero", "💧", "Water Hero", "Drink all 5 glasses of water", lambda d, p: "water" in d),
     ("clean_champ", "🧼", "Clean Champ", "Bath, brushing and hand-washing all done",
      lambda d, p: {"bath", "brush_am", "brush_pm", "wash_home", "wash_eat"} <= d),
-    ("bookworm", "📖", "Bookworm", "Read a story book", lambda d, p: "read" in d),
+    ("bookworm", "📖", "Bookworm", "Read a book", lambda d, p: "read" in d),
     ("super_helper", "🤝", "Super Helper", "Help family and tidy up",
      lambda d, p: {"help", "tidy"} <= d),
     ("homework_hero", "📚", "Homework Hero", "Finish homework on time", lambda d, p: "homework" in d),
@@ -156,3 +156,20 @@ def get_reward(child):
 def set_reward(child, reward, target, baseline):
     with _conn() as c:
         c.execute("INSERT OR REPLACE INTO settings VALUES(?,?,?,?)", (child, reward, target, baseline))
+
+
+# ---------------- scratch-card tracking ----------------
+def _opened_table(c):
+    c.execute("CREATE TABLE IF NOT EXISTS opened(child TEXT, badge TEXT, n INT, PRIMARY KEY(child, badge))")
+
+
+def get_opened(child):
+    with _conn() as c:
+        _opened_table(c)
+        return {b: n for b, n in c.execute("SELECT badge,n FROM opened WHERE child=?", (child,))}
+
+
+def set_opened(child, badge, n):
+    with _conn() as c:
+        _opened_table(c)
+        c.execute("INSERT OR REPLACE INTO opened VALUES(?,?,?)", (child, badge, n))
