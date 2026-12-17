@@ -1,8 +1,12 @@
 """Data, scoring, badges and history storage for the Kids Daily Routine app."""
+import hashlib
+import hmac
 import json
 import os
 import sqlite3
 from datetime import date, timedelta
+
+import streamlit as st
 
 DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "routine.db")
 
@@ -51,7 +55,7 @@ LEVELS = [(0, "Seedling", "🌱"), (1000, "Explorer", "🧭"), (2500, "Star", "�
 BADGES = [  # id, emoji, name, how to earn, test(done_ids, pct)
     ("early_bird", "🐦", "Early Bird", "Wake up happy, brush teeth, eat breakfast",
      lambda d, p: {"wake", "brush_am", "breakfast"} <= d),
-    ("water_hero", "💧", "Water Hero", "Drink all 5 glasses of water", lambda d, p: "water" in d),
+    ("water_hero", "💧", "Water Hero", "Drink both glasses of water", lambda d, p: "water" in d),
     ("clean_champ", "🧼", "Clean Champ", "Bath, brushing and hand-washing all done",
      lambda d, p: {"bath", "brush_am", "brush_pm", "wash_home", "wash_eat"} <= d),
     ("bookworm", "📖", "Bookworm", "Read a book", lambda d, p: "read" in d),
@@ -118,7 +122,90 @@ def streak_from(hist, upto):
     return s
 
 
-# ---------------- storage ----------------
+# ---------------- storage: Supabase (cloud) with SQLite fallback (local) ----------------
+def make_key(name, family=""):
+    """One child = name + secret family code, so different families never share data."""
+    n = " ".join((name or "").lower().split())
+    if not n:
+        return ""
+    f = (family or "").strip().lower()
+    return f"{n}|{hashlib.sha256(f.encode()).hexdigest()[:10]}" if f else n
+
+
+def registered_children():
+    """Children allowed to use the app, from secrets.toml: [[children]] name + family_code."""
+    try:
+        items = st.secrets["children"]
+        return [dict(name=str(c["name"]).strip(), family_code=str(c["family_code"]).strip()) for c in items]
+    except Exception:
+        return []
+
+
+def verify(name, code):
+    """Return (display_name, storage_key) only if this name AND family code are registered, else None."""
+    n = " ".join((name or "").lower().split())
+    f = (code or "").strip().lower()
+    if not n or not f:
+        return None
+    found = None
+    for c in registered_children():            # no early exit: same work for every guess
+        ok_name = " ".join(c["name"].lower().split()) == n
+        ok_code = hmac.compare_digest(c["family_code"].lower().encode(), f.encode())
+        if ok_name and ok_code:
+            found = (c["name"], make_key(c["name"], c["family_code"]))
+    return found
+
+
+def _secret(key):
+    try:
+        return st.secrets["supabase"][key]
+    except Exception:
+        return ""
+
+
+@st.cache_resource(show_spinner=False)
+def _client(url, key):
+    from supabase import create_client
+    return create_client(url, key)
+
+
+def _sb():
+    url, key = _secret("url"), _secret("key")
+    return _client(url, key) if (url and key) else None
+
+
+def backend_name():
+    return "supabase" if _sb() else "sqlite"
+
+
+def _clear_caches():
+    _history_sb.clear()
+    _opened_sb.clear()
+    _reward_sb.clear()
+
+
+# ----- Supabase reads are cached (Streamlit reruns on every tick) and cleared after every write
+@st.cache_data(ttl=600, show_spinner=False)
+def _history_sb(child):
+    rows = (_sb().table("reports").select("day,counts,mood,xp,pct,badges,extras")
+            .eq("child", child).order("day").execute().data)
+    return [dict(day=str(r["day"]), counts=r["counts"] or {}, mood=r["mood"], xp=r["xp"], pct=r["pct"],
+                 badges=r["badges"] or [], extras=r["extras"] or {}) for r in rows]
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def _opened_sb(child):
+    rows = _sb().table("opened").select("badge,n").eq("child", child).execute().data
+    return {r["badge"]: r["n"] for r in rows}
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def _reward_sb(child):
+    rows = _sb().table("settings").select("reward,target,baseline").eq("child", child).limit(1).execute().data
+    return dict(rows[0]) if rows else None
+
+
+# ----- SQLite (used only when no Supabase secrets are set)
 def _conn():
     c = sqlite3.connect(DB_PATH)
     c.execute("""CREATE TABLE IF NOT EXISTS reports(
@@ -126,21 +213,39 @@ def _conn():
         badges TEXT, extras TEXT, PRIMARY KEY(child, day))""")
     c.execute("""CREATE TABLE IF NOT EXISTS settings(
         child TEXT PRIMARY KEY, reward TEXT, target INT, baseline INT)""")
+    c.execute("CREATE TABLE IF NOT EXISTS opened(child TEXT, badge TEXT, n INT, PRIMARY KEY(child, badge))")
     return c
 
 
+def _read(fn_sb, fn_lite, default):
+    """Reads never crash the page; a problem is shown once as a warning by the app."""
+    try:
+        return fn_sb() if _sb() else fn_lite()
+    except Exception as e:  # network / key / table problems
+        st.session_state["db_error"] = str(e)
+        return default
+
+
 def save_report(child, day, counts, mood, xp, pct, badges, extras):
+    if _sb():
+        _sb().table("reports").upsert(
+            dict(child=child, day=day, counts=counts, mood=mood, xp=int(xp), pct=float(pct),
+                 badges=badges, extras=extras), on_conflict="child,day").execute()
+        _clear_caches()
+        return
     with _conn() as c:
         c.execute("INSERT OR REPLACE INTO reports VALUES(?,?,?,?,?,?,?,?)",
                   (child, day, json.dumps(counts), mood, xp, pct, json.dumps(badges), json.dumps(extras)))
 
 
 def history(child):
-    with _conn() as c:
-        rows = c.execute("SELECT day,counts,mood,xp,pct,badges,extras FROM reports "
-                         "WHERE child=? ORDER BY day", (child,)).fetchall()
-    return [dict(day=r[0], counts=json.loads(r[1]), mood=r[2], xp=r[3], pct=r[4],
-                 badges=json.loads(r[5]), extras=json.loads(r[6])) for r in rows]
+    def lite():
+        with _conn() as c:
+            rows = c.execute("SELECT day,counts,mood,xp,pct,badges,extras FROM reports "
+                             "WHERE child=? ORDER BY day", (child,)).fetchall()
+        return [dict(day=r[0], counts=json.loads(r[1]), mood=r[2], xp=r[3], pct=r[4],
+                     badges=json.loads(r[5]), extras=json.loads(r[6])) for r in rows]
+    return _read(lambda: _history_sb(child), lite, [])
 
 
 def total_xp(child, exclude_day=None):
@@ -148,28 +253,34 @@ def total_xp(child, exclude_day=None):
 
 
 def get_reward(child):
-    with _conn() as c:
-        r = c.execute("SELECT reward,target,baseline FROM settings WHERE child=?", (child,)).fetchone()
-    return dict(reward=r[0], target=r[1], baseline=r[2]) if r else None
+    def lite():
+        with _conn() as c:
+            r = c.execute("SELECT reward,target,baseline FROM settings WHERE child=?", (child,)).fetchone()
+        return dict(reward=r[0], target=r[1], baseline=r[2]) if r else None
+    return _read(lambda: _reward_sb(child), lite, None)
 
 
 def set_reward(child, reward, target, baseline):
+    if _sb():
+        _sb().table("settings").upsert(dict(child=child, reward=reward, target=int(target),
+                                            baseline=int(baseline)), on_conflict="child").execute()
+        _clear_caches()
+        return
     with _conn() as c:
         c.execute("INSERT OR REPLACE INTO settings VALUES(?,?,?,?)", (child, reward, target, baseline))
 
 
-# ---------------- scratch-card tracking ----------------
-def _opened_table(c):
-    c.execute("CREATE TABLE IF NOT EXISTS opened(child TEXT, badge TEXT, n INT, PRIMARY KEY(child, badge))")
-
-
 def get_opened(child):
-    with _conn() as c:
-        _opened_table(c)
-        return {b: n for b, n in c.execute("SELECT badge,n FROM opened WHERE child=?", (child,))}
+    def lite():
+        with _conn() as c:
+            return {b: n for b, n in c.execute("SELECT badge,n FROM opened WHERE child=?", (child,))}
+    return _read(lambda: _opened_sb(child), lite, {})
 
 
 def set_opened(child, badge, n):
+    if _sb():
+        _sb().table("opened").upsert(dict(child=child, badge=badge, n=int(n)), on_conflict="child,badge").execute()
+        _clear_caches()
+        return
     with _conn() as c:
-        _opened_table(c)
         c.execute("INSERT OR REPLACE INTO opened VALUES(?,?,?)", (child, badge, n))
