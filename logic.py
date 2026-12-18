@@ -46,8 +46,44 @@ ACTIVITIES = [
 ]
 ACT = {a[0]: a for a in ACTIVITIES}
 
-MOODS = ["Happy", "Excited", "Okay", "Sad", "Sleepy"]
-MOOD_EMOJI = {"Happy": "😊", "Excited": "🤩", "Okay": "😐", "Sad": "😢", "Sleepy": "😴"}
+MOODS = [
+    # Positive
+    "Happy", "Excited", "Proud", "Loved", "Silly",
+    # Focus and energy
+    "Focused", "Motivated", "Determined", "Curious", "Creative",
+    "Brave", "Confident", "Thankful",
+    # Calm and neutral
+    "Calm", "Okay", "Sleepy", "Tired", "Bored",
+    # Difficult feelings
+    "Sad", "Angry", "Scared", "Worried", "Shy", "Grumpy",
+]
+
+MOOD_EMOJI = {
+    "Happy": "😊",
+    "Excited": "🤩",
+    "Proud": "😎",
+    "Loved": "🥰",
+    "Silly": "🤪",
+    "Focused": "🎯",
+    "Motivated": "💪",
+    "Determined": "🔥",
+    "Curious": "🤔",
+    "Creative": "🎨",
+    "Brave": "🦁",
+    "Confident": "😏",
+    "Thankful": "🙏",
+    "Calm": "😌",
+    "Okay": "😐",
+    "Sleepy": "😴",
+    "Tired": "🥱",
+    "Bored": "😑",
+    "Sad": "😢",
+    "Angry": "😠",
+    "Scared": "😨",
+    "Worried": "😟",
+    "Shy": "🙈",
+    "Grumpy": "😤",
+}
 
 LEVELS = [(0, "Seedling", "🌱"), (1000, "Explorer", "🧭"), (2500, "Star", "⭐"),
           (5000, "Hero", "🦸"), (8000, "Champion", "🏆"), (12000, "Legend", "👑")]
