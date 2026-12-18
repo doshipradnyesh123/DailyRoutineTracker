@@ -346,7 +346,16 @@ with tab_prog:
                 mood_n = {}
                 for r in hist:
                     mood_n[r["mood"]] = mood_n.get(r["mood"], 0) + 1
-                mood_col = {"Happy": "#feca57", "Excited": "#ff6b81", "Okay": "#54a0ff", "Sad": "#a4b0be", "Sleepy": "#a29bfe"}
+                mood_col = {
+    # Positive
+    "Happy": "#feca57", "Excited": "#ff6b81","Proud": "#ff9f43","Loved": "#fd79a8","Silly": "#fab1a0",
+    # Focus and energy
+    "Focused": "#0abde3","Motivated": "#ee5253","Determined": "#e17055","Curious": "#00cec9", "Creative": "#a55eea","Brave": "#f79f1f","Confident": "#5f27cd","Thankful": "#1dd1a1",
+    # Calm and neutral
+    "Calm": "#48dbfb","Okay": "#54a0ff","Sleepy": "#a29bfe","Tired": "#b2bec3", "Bored": "#dfe6e9",
+    # Difficult feelings
+    "Sad": "#a4b0be","Angry": "#d63031", "Scared": "#6c5ce7", "Worried": "#fdcb6e", "Shy": "#ffbe76", "Grumpy": "#834d3b",
+}
                 g1, g2 = st.columns(2)
                 with g1:
                     charts.render("radar", "🎯 My strong areas",
